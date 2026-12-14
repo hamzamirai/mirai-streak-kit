@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Paused days**: `Streak.pausedDates` (backwards compatible Codable), `recompute(fromCompletedDays:pausedDays:on:)`, `markPaused(on:)`, `unmarkPaused(on:)`, `isPaused(on:)`. Paused days neither add to nor break the current or best streak.
 - **MiraiStreakKitUI library**: new `.library(name: "MiraiStreakKitUI")` product providing Duolingo-style SwiftUI views and widget content on top of the existing core (zero impact on the `MiraiStreakKit` target).
   - `StreakTheme` with three built-in palettes (`.duolingo`, `.healora`, `.aurielle`) injected via `.streakTheme(_:)` environment modifier.
   - `AnimatedFlameView`: gradient-masked flame with `PhaseAnimator` pulse + glow halo, active/milestone/broken states, optional bouncy tap interaction with haptics.

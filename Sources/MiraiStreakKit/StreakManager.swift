@@ -96,6 +96,7 @@ public final class StreakManager {
     /// - Does nothing if already completed today
     /// - Increments the streak if continuing from yesterday
     /// - Resets to 1 if the streak was broken
+    /// - Treats skipped days that are all paused as no gap (see `markPaused(on:)`)
     /// - Automatically updates best streak if current exceeds it
     /// - Awards freeze tokens at milestone intervals
     /// - Fires analytics events for tracking
@@ -125,6 +126,9 @@ public final class StreakManager {
                 config.calendar.startOfDay(for: date)
             )
         }
+
+        // A completed day is never paused at the same time.
+        streak.pausedDates.removeAll { config.calendar.isDate($0, inSameDayAs: date) }
 
         let isNewStreak = streak.length == 1
 
@@ -181,6 +185,7 @@ public final class StreakManager {
     ///
     /// This method checks if the streak is still valid. If it has been broken
     /// (a day was skipped), it resets the streak to 0 and persists the change.
+    /// Skipped days that are all paused do not break the streak.
     ///
     /// - Parameter date: The date to check against. Defaults to the current date.
     /// - Returns: The current streak length (may be 0 if broken).
@@ -290,6 +295,63 @@ public final class StreakManager {
         return streak.freezeTokens
     }
 
+    // MARK: - Paused Days
+
+    /// Marks a day as paused, so it neither breaks the streak nor adds to it.
+    ///
+    /// Use this for days the user is excused from the goal. When the streak is later checked,
+    /// a gap made only of paused days is skipped over. Mark the pause before the gap is
+    /// checked: once `getStreakLength(on:)` has reset a broken streak, marking a past day
+    /// does not restore it. For edits to past days, rebuild the streak with
+    /// `recompute(fromCompletedDays:pausedDays:on:)` instead.
+    ///
+    /// A day that is already completed is not marked, since a completion wins over a pause.
+    /// Changes are automatically persisted to the store.
+    ///
+    /// - Parameter date: The day to pause. Defaults to the current date.
+    /// - Returns: `true` if the day was newly marked, `false` if it was already paused or completed.
+    @discardableResult
+    public func markPaused(on date: Date = .now) -> Bool {
+        let calendar = config.calendar
+        guard !streak.isPaused(on: date, calendar: calendar),
+              !streak.hasCompleted(on: date, calendar: calendar) else {
+            return false
+        }
+
+        streak.pausedDates.append(calendar.startOfDay(for: date))
+        streak.pausedDates.sort()
+        save()
+        return true
+    }
+
+    /// Removes the pause from a day.
+    ///
+    /// The day counts as missed again, so the next check may break the streak.
+    /// Changes are automatically persisted to the store.
+    ///
+    /// - Parameter date: The day to unpause. Defaults to the current date.
+    /// - Returns: `true` if a pause was removed, `false` if the day was not paused.
+    @discardableResult
+    public func unmarkPaused(on date: Date = .now) -> Bool {
+        let calendar = config.calendar
+        let countBefore = streak.pausedDates.count
+        streak.pausedDates.removeAll { calendar.isDate($0, inSameDayAs: date) }
+        guard streak.pausedDates.count != countBefore else {
+            return false
+        }
+
+        save()
+        return true
+    }
+
+    /// Checks if the streak is paused on a given date.
+    ///
+    /// - Parameter date: The date to check. Defaults to the current date.
+    /// - Returns: `true` if the day is marked paused.
+    public func isPaused(on date: Date = .now) -> Bool {
+        streak.isPaused(on: date, calendar: config.calendar)
+    }
+
     /// Recomputes the entire streak from a source-of-truth list of completed calendar days.
     ///
     /// Unlike `updateStreak(on:)`, which incrementally advances the streak for a single
@@ -298,6 +360,9 @@ public final class StreakManager {
     /// can be logged or edited out of order (e.g. backfilling or editing a past day), since the
     /// incremental approach only ever accounts for the most recent check-in.
     ///
+    /// Days already marked paused (`streak.pausedDates`) keep bridging gaps. To replace the
+    /// paused days as well, call `recompute(fromCompletedDays:pausedDays:on:)`.
+    ///
     /// Freeze tokens (`freezeTokens`, `lastFreezeDate`) are left untouched. Changes are
     /// automatically persisted to the store.
     ///
@@ -305,9 +370,37 @@ public final class StreakManager {
     ///   - completedDays: Every calendar day the user completed their goal. Need not be sorted or deduplicated.
     ///   - date: The reference "today" used to decide whether the streak is still active. Defaults to now.
     public func recompute(fromCompletedDays completedDays: [Date], on date: Date = .now) {
+        recompute(fromCompletedDays: completedDays, pausedDays: streak.pausedDates, on: date)
+    }
+
+    /// Recomputes the entire streak from source-of-truth lists of completed and paused days.
+    ///
+    /// Works like `recompute(fromCompletedDays:on:)`, and also replaces `pausedDates`.
+    /// A paused day is skipped when walking back through the days: it neither adds 1 to the
+    /// streak nor breaks it. This applies to the current streak, to the best streak, and to
+    /// the days between the last completed day and `date`, so a paused today (or a run of
+    /// paused days up to today) keeps the streak that ended before it alive.
+    ///
+    /// A day present in both lists counts as completed. Freeze tokens (`freezeTokens`,
+    /// `lastFreezeDate`) are left untouched. Changes are automatically persisted to the store.
+    ///
+    /// - Parameters:
+    ///   - completedDays: Every calendar day the user completed their goal. Need not be sorted or deduplicated.
+    ///   - pausedDays: Every calendar day the streak is paused. Need not be sorted or deduplicated.
+    ///   - date: The reference "today" used to decide whether the streak is still active. Defaults to now.
+    public func recompute(
+        fromCompletedDays completedDays: some Sequence<Date>,
+        pausedDays: some Sequence<Date>,
+        on date: Date = .now
+    ) {
         let calendar = config.calendar
-        let sortedDays = Set(completedDays.map { calendar.startOfDay(for: $0) }).sorted()
+        let completedDaySet = Set(completedDays.map { calendar.startOfDay(for: $0) })
+        let pausedDaySet = Set(pausedDays.map { calendar.startOfDay(for: $0) })
+            .subtracting(completedDaySet)
+        let sortedDays = completedDaySet.sorted()
         let previousBest = streak.bestStreak
+
+        streak.pausedDates = pausedDaySet.sorted()
 
         guard !sortedDays.isEmpty else {
             streak.length = 0
@@ -317,13 +410,19 @@ public final class StreakManager {
             return
         }
 
+        func isBridged(_ earlierDay: Date, _ laterDay: Date) -> Bool {
+            Streak.allDaysPaused(
+                strictlyBetween: earlierDay,
+                and: laterDay,
+                pausedDays: pausedDaySet,
+                calendar: calendar
+            )
+        }
+
         var bestRun = 1
         var runLength = 1
         for i in 1..<sortedDays.count {
-            let previousDay = sortedDays[i - 1]
-            let currentDay = sortedDays[i]
-            if let nextDay = calendar.date(byAdding: .day, value: 1, to: previousDay),
-               calendar.isDate(nextDay, inSameDayAs: currentDay) {
+            if isBridged(sortedDays[i - 1], sortedDays[i]) {
                 runLength += 1
                 bestRun = max(bestRun, runLength)
             } else {
@@ -333,22 +432,17 @@ public final class StreakManager {
 
         var activeRun = 1
         var index = sortedDays.count - 1
-        while index > 0 {
-            let currentDay = sortedDays[index]
-            let previousDay = sortedDays[index - 1]
-            guard let dayBefore = calendar.date(byAdding: .day, value: -1, to: currentDay),
-                  calendar.isDate(dayBefore, inSameDayAs: previousDay) else {
-                break
-            }
+        while index > 0, isBridged(sortedDays[index - 1], sortedDays[index]) {
             activeRun += 1
             index -= 1
         }
 
         let lastDay = sortedDays[sortedDays.count - 1]
         let today = calendar.startOfDay(for: date)
-        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        // Active when the last completed day is today, or every day between it and today
+        // is paused (yesterday has no day in between, so it is always active).
         let streakIsActive = calendar.isDate(lastDay, inSameDayAs: today) ||
-                              calendar.isDate(lastDay, inSameDayAs: yesterday)
+                              isBridged(lastDay, today)
         let currentLength = streakIsActive ? activeRun : 0
 
         streak.length = currentLength
@@ -369,6 +463,15 @@ public final class StreakManager {
         )
 
         save()
+    }
+
+    /// Discards the in-memory streak and re-reads it from the store.
+    ///
+    /// Call this after something outside the manager has written to the store, for example a
+    /// value merged in from another device. It does not write back, so it cannot echo into
+    /// a syncing store.
+    public func reload() {
+        streak = Self.load(from: store, using: decoder) ?? Streak()
     }
 
     private func save() {

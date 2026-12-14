@@ -193,16 +193,39 @@ A streak **continues** when:
 ### Reset Rules
 
 A streak **resets** when:
-- You skip an entire calendar day
+- You skip an entire calendar day that is not paused
 - You don't check in within the next-day window
+
+### Paused Days
+
+A paused day is skipped when walking back through the days. It neither adds 1 to the
+streak nor breaks it. Use it for days the user is excused from the goal.
+
+- Completed, completed, paused, completed counts as a streak of 3
+- A single missed day that is not paused still breaks the streak
+- A paused today keeps yesterday's streak alive; a paused day never rescues an earlier unpaused miss
+- Best streak counts runs bridged by paused days the same way
+- A day that is both completed and paused counts as completed
+- A gap made only of paused days is not broken, so no freeze token is needed or spent
+
+```swift
+// Rebuild from source of truth (preferred when past days can be edited)
+manager.recompute(fromCompletedDays: completedDays, pausedDays: excusedDays, on: .now)
+
+// Or mark days one at a time
+manager.markPaused(on: date)     // returns false if already paused or completed
+manager.unmarkPaused(on: date)
+manager.isPaused(on: date)
+```
+
+`recompute(fromCompletedDays:on:)` keeps the paused days already stored. Paused days are
+saved in `Streak.pausedDates`; data saved before this field existed decodes with no pauses.
 
 ### Same-Day Behavior
 
 - Multiple check-ins on the same day don't increment the streak
 - `updateStreak()` is idempotent for the same calendar day
 
-<<<<<<< HEAD
-=======
 ### Freeze Token System
 
 **Earning Tokens:**
@@ -304,7 +327,6 @@ final class MyAnalyticsDelegate: StreakAnalyticsDelegate {
 manager.analyticsDelegate = MyAnalyticsDelegate()
 ```
 
->>>>>>> fd44b1e (feat: Add Analytics Integration Hooks)
 ## Examples
 
 ### Streak Timeline
